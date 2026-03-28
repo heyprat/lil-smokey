@@ -1,10 +1,5 @@
 import AppKit
 
-class KeyableWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
-}
-
 class CharacterContentView: NSView {
     weak var character: WalkerCharacter?
 

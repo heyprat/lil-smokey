@@ -9,37 +9,19 @@ class LilAgentsController {
     private var isHiddenForEnvironment = false
 
     func start() {
-        let char1 = WalkerCharacter(videoName: "walk-bruce-01")
-        char1.accelStart = 3.0
-        char1.fullSpeedStart = 3.75
-        char1.decelStart = 8.0
-        char1.walkStop = 8.5
-        char1.walkAmountRange = 0.4...0.65
+        let smokey = WalkerCharacter(videoName: "walk-bruce-01")
+        smokey.accelStart = 3.0
+        smokey.fullSpeedStart = 3.75
+        smokey.decelStart = 8.0
+        smokey.walkStop = 8.5
+        smokey.walkAmountRange = 0.4...0.65
+        smokey.yOffset = -3
+        smokey.flipXOffset = 0
+        smokey.positionProgress = 0.5
+        smokey.pauseEndTime = CACurrentMediaTime() + Double.random(in: 0.5...2.0)
+        smokey.setup()
 
-        let char2 = WalkerCharacter(videoName: "walk-jazz-01")
-        char2.accelStart = 3.9
-        char2.fullSpeedStart = 4.5
-        char2.decelStart = 8.0
-        char2.walkStop = 8.75
-        char2.walkAmountRange = 0.35...0.6
-        char1.yOffset = -3
-        char2.yOffset = -7
-        char1.characterColor = NSColor(red: 0.4, green: 0.72, blue: 0.55, alpha: 1.0)
-        char2.characterColor = NSColor(red: 1.0, green: 0.4, blue: 0.0, alpha: 1.0)
-
-        char1.flipXOffset = 0
-        char2.flipXOffset = -9
-
-        char1.positionProgress = 0.3
-        char2.positionProgress = 0.7
-
-        char1.pauseEndTime = CACurrentMediaTime() + Double.random(in: 0.5...2.0)
-        char2.pauseEndTime = CACurrentMediaTime() + Double.random(in: 8.0...14.0)
-
-        char1.setup()
-        char2.setup()
-
-        characters = [char1, char2]
+        characters = [smokey]
         characters.forEach { $0.controller = self }
 
         setupDebugLine()
@@ -51,21 +33,15 @@ class LilAgentsController {
     }
 
     private func triggerOnboarding() {
-        guard let bruce = characters.first else { return }
-        bruce.isOnboarding = true
-        // Show "hi!" bubble after a short delay so the character is visible first
+        guard let smokey = characters.first else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            bruce.currentPhrase = "hi!"
-            bruce.showingCompletion = true
-            bruce.completionBubbleExpiry = CACurrentMediaTime() + 600 // stays until clicked
-            bruce.showBubble(text: "hi!", isCompletion: true)
-            bruce.playCompletionSound()
+            smokey.currentPhrase = "woof!"
+            smokey.showingReaction = true
+            smokey.reactionBubbleExpiry = CACurrentMediaTime() + 5.0
+            smokey.showBubble(text: "woof!", isReaction: true)
+            smokey.playReactionSound()
+            UserDefaults.standard.set(true, forKey: Self.onboardingKey)
         }
-    }
-
-    func completeOnboarding() {
-        UserDefaults.standard.set(true, forKey: Self.onboardingKey)
-        characters.forEach { $0.isOnboarding = false }
     }
 
     // MARK: - Debug
@@ -214,7 +190,6 @@ class LilAgentsController {
         let now = CACurrentMediaTime()
         let anyWalking = activeChars.contains { $0.isWalking }
         for char in activeChars {
-            if char.isIdleForPopover { continue }
             if char.isPaused && now >= char.pauseEndTime && anyWalking {
                 char.pauseEndTime = now + Double.random(in: 5.0...10.0)
             }
