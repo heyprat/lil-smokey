@@ -22,7 +22,6 @@ class WalkerCharacter {
     var walkAmountRange: ClosedRange<CGFloat> = 0.25...0.5
     var yOffset: CGFloat = 0
     var flipXOffset: CGFloat = 0
-    var characterColor: NSColor = .gray
 
     // Walk state
     var playCount = 0
@@ -39,24 +38,10 @@ class WalkerCharacter {
     var walkStartPixel: CGFloat = 0.0
     var walkEndPixel: CGFloat = 0.0
 
-    // Onboarding
-    var isOnboarding = false
-
-    // Popover state
-    var isIdleForPopover = false
-    var popoverWindow: NSWindow?
-    var terminalView: TerminalView?
-    var session: (any AgentSession)?
-    var clickOutsideMonitor: Any?
-    var escapeKeyMonitor: Any?
-    var currentStreamingText = ""
     weak var controller: LilAgentsController?
-    var themeOverride: PopoverTheme?
-    var isAgentBusy: Bool { session?.isBusy ?? false }
     var thinkingBubbleWindow: NSWindow?
     private(set) var isManuallyVisible = true
     private var environmentHiddenAt: CFTimeInterval?
-    private var wasPopoverVisibleBeforeEnvironmentHide = false
     private var wasBubbleVisibleBeforeEnvironmentHide = false
 
     init(videoName: String) {
@@ -120,7 +105,6 @@ class WalkerCharacter {
         } else {
             queuePlayer.pause()
             window.orderOut(nil)
-            popoverWindow?.orderOut(nil)
             thinkingBubbleWindow?.orderOut(nil)
         }
     }
@@ -129,12 +113,10 @@ class WalkerCharacter {
         guard environmentHiddenAt == nil else { return }
 
         environmentHiddenAt = CACurrentMediaTime()
-        wasPopoverVisibleBeforeEnvironmentHide = popoverWindow?.isVisible ?? false
         wasBubbleVisibleBeforeEnvironmentHide = thinkingBubbleWindow?.isVisible ?? false
 
         queuePlayer.pause()
         window.orderOut(nil)
-        popoverWindow?.orderOut(nil)
         thinkingBubbleWindow?.orderOut(nil)
     }
 
@@ -145,8 +127,7 @@ class WalkerCharacter {
         environmentHiddenAt = nil
         walkStartTime += hiddenDuration
         pauseEndTime += hiddenDuration
-        completionBubbleExpiry += hiddenDuration
-        lastPhraseUpdate += hiddenDuration
+        reactionBubbleExpiry += hiddenDuration
 
         guard isManuallyVisible else { return }
 
@@ -155,357 +136,50 @@ class WalkerCharacter {
             queuePlayer.play()
         }
 
-        if isIdleForPopover && wasPopoverVisibleBeforeEnvironmentHide {
-            updatePopoverPosition()
-            popoverWindow?.orderFrontRegardless()
-            popoverWindow?.makeKey()
-            if let terminal = terminalView {
-                popoverWindow?.makeFirstResponder(terminal.inputField)
-            }
-        }
-
         if wasBubbleVisibleBeforeEnvironmentHide {
-            updateThinkingBubble()
+            updateReactionBubble()
         }
     }
 
-    // MARK: - Click Handling & Popover
+    // MARK: - Click Handling
 
     func handleClick() {
-        if isOnboarding {
-            openOnboardingPopover()
-            return
-        }
-        if isIdleForPopover {
-            closePopover()
-        } else {
-            openPopover()
-        }
+        playReactionSound()
+        showReactionBubble()
     }
 
-    private func openOnboardingPopover() {
-        showingCompletion = false
-        hideBubble()
+    // MARK: - Reaction Bubble
 
-        isIdleForPopover = true
-        isWalking = false
-        isPaused = true
-        queuePlayer.pause()
-        queuePlayer.seek(to: .zero)
-
-        if popoverWindow == nil {
-            createPopoverWindow()
-        }
-
-        // Show static welcome message instead of Claude terminal
-        terminalView?.inputField.isEditable = false
-        terminalView?.inputField.placeholderString = ""
-        let welcome = """
-        hey! we're bruce and jazz — your lil dock agents.
-
-        click either of us to open a Claude AI chat. we'll walk around while you work and let you know when Claude's thinking.
-
-        check the menu bar icon (top right) for themes, sounds, and more options.
-
-        click anywhere outside to dismiss, then click us again to start chatting.
-        """
-        terminalView?.appendStreamingText(welcome)
-        terminalView?.endStreaming()
-
-        updatePopoverPosition()
-        popoverWindow?.orderFrontRegardless()
-
-        // Set up click-outside to dismiss and complete onboarding
-        clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
-            self?.closeOnboarding()
-        }
-        escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 { self?.closeOnboarding(); return nil }
-            return event
-        }
-    }
-
-    private func closeOnboarding() {
-        if let monitor = clickOutsideMonitor { NSEvent.removeMonitor(monitor); clickOutsideMonitor = nil }
-        if let monitor = escapeKeyMonitor { NSEvent.removeMonitor(monitor); escapeKeyMonitor = nil }
-        popoverWindow?.orderOut(nil)
-        popoverWindow = nil
-        terminalView = nil
-        isIdleForPopover = false
-        isOnboarding = false
-        isPaused = true
-        pauseEndTime = CACurrentMediaTime() + Double.random(in: 1.0...3.0)
-        queuePlayer.seek(to: .zero)
-        controller?.completeOnboarding()
-    }
-
-    func openPopover() {
-        // Close any other open popover
-        if let siblings = controller?.characters {
-            for sibling in siblings where sibling !== self && sibling.isIdleForPopover {
-                sibling.closePopover()
-            }
-        }
-
-        isIdleForPopover = true
-        isWalking = false
-        isPaused = true
-        queuePlayer.pause()
-        queuePlayer.seek(to: .zero)
-
-        // Always clear any bubble (thinking or completion) when popover opens
-        showingCompletion = false
-        hideBubble()
-
-        if session == nil {
-            let newSession = AgentProvider.current.createSession()
-            session = newSession
-            wireSession(newSession)
-            newSession.start()
-        }
-
-        if popoverWindow == nil {
-            createPopoverWindow()
-        }
-
-        if let terminal = terminalView, let session = session, !session.history.isEmpty {
-            terminal.replayHistory(session.history)
-        }
-
-        updatePopoverPosition()
-        popoverWindow?.orderFrontRegardless()
-        popoverWindow?.makeKey()
-
-        if let terminal = terminalView {
-            popoverWindow?.makeFirstResponder(terminal.inputField)
-        }
-
-        // Remove old monitors before adding new ones
-        removeEventMonitors()
-
-        clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            guard let self = self, let popover = self.popoverWindow else { return }
-            let popoverFrame = popover.frame
-            let charFrame = self.window.frame
-            if !popoverFrame.contains(NSEvent.mouseLocation) && !charFrame.contains(NSEvent.mouseLocation) {
-                self.closePopover()
-            }
-        }
-
-        escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 {
-                self?.closePopover()
-                return nil
-            }
-            return event
-        }
-    }
-
-    func closePopover() {
-        guard isIdleForPopover else { return }
-
-        popoverWindow?.orderOut(nil)
-        removeEventMonitors()
-
-        isIdleForPopover = false
-
-        // If still waiting for a response, show thinking bubble immediately
-        // If completion came while popover was open, show completion bubble
-        if showingCompletion {
-            // Reset expiry so user gets the full 3s from now
-            completionBubbleExpiry = CACurrentMediaTime() + 3.0
-            showBubble(text: currentPhrase, isCompletion: true)
-        } else if isAgentBusy {
-            // Force a fresh phrase pick and show immediately
-            currentPhrase = ""
-            lastPhraseUpdate = 0
-            updateThinkingPhrase()
-            showBubble(text: currentPhrase, isCompletion: false)
-        }
-
-        let delay = Double.random(in: 2.0...5.0)
-        pauseEndTime = CACurrentMediaTime() + delay
-    }
-
-    private func removeEventMonitors() {
-        if let monitor = clickOutsideMonitor {
-            NSEvent.removeMonitor(monitor)
-            clickOutsideMonitor = nil
-        }
-        if let monitor = escapeKeyMonitor {
-            NSEvent.removeMonitor(monitor)
-            escapeKeyMonitor = nil
-        }
-    }
-
-    var resolvedTheme: PopoverTheme {
-        (themeOverride ?? PopoverTheme.current).withCharacterColor(characterColor).withCustomFont()
-    }
-
-    func createPopoverWindow() {
-        let t = resolvedTheme
-        let popoverWidth: CGFloat = 420
-        let popoverHeight: CGFloat = 310
-
-        let win = KeyableWindow(
-            contentRect: CGRect(x: 0, y: 0, width: popoverWidth, height: popoverHeight),
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
-        win.isOpaque = false
-        win.backgroundColor = .clear
-        win.hasShadow = true
-        win.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 10)
-        win.collectionBehavior = [.moveToActiveSpace, .stationary]
-        let brightness = t.popoverBg.redComponent * 0.299 + t.popoverBg.greenComponent * 0.587 + t.popoverBg.blueComponent * 0.114
-        win.appearance = NSAppearance(named: brightness < 0.5 ? .darkAqua : .aqua)
-
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: popoverWidth, height: popoverHeight))
-        container.wantsLayer = true
-        container.layer?.backgroundColor = t.popoverBg.cgColor
-        container.layer?.cornerRadius = t.popoverCornerRadius
-        container.layer?.masksToBounds = true
-        container.layer?.borderWidth = t.popoverBorderWidth
-        container.layer?.borderColor = t.popoverBorder.cgColor
-        container.autoresizingMask = [.width, .height]
-
-        let titleBar = NSView(frame: NSRect(x: 0, y: popoverHeight - 28, width: popoverWidth, height: 28))
-        titleBar.wantsLayer = true
-        titleBar.layer?.backgroundColor = t.titleBarBg.cgColor
-        container.addSubview(titleBar)
-
-        let titleLabel = NSTextField(labelWithString: t.titleString)
-        titleLabel.font = t.titleFont
-        titleLabel.textColor = t.titleText
-        titleLabel.frame = NSRect(x: 12, y: 6, width: 200, height: 16)
-        titleBar.addSubview(titleLabel)
-
-        let sep = NSView(frame: NSRect(x: 0, y: popoverHeight - 29, width: popoverWidth, height: 1))
-        sep.wantsLayer = true
-        sep.layer?.backgroundColor = t.separatorColor.cgColor
-        container.addSubview(sep)
-
-        let terminal = TerminalView(frame: NSRect(x: 0, y: 0, width: popoverWidth, height: popoverHeight - 29))
-        terminal.characterColor = characterColor
-        terminal.themeOverride = themeOverride
-        terminal.autoresizingMask = [.width, .height]
-        terminal.onSendMessage = { [weak self] message in
-            self?.session?.send(message: message)
-        }
-        container.addSubview(terminal)
-
-        win.contentView = container
-        popoverWindow = win
-        terminalView = terminal
-    }
-
-    private func wireSession(_ session: any AgentSession, providerName: String = AgentProvider.current.displayName) {
-        session.onText = { [weak self] text in
-            self?.currentStreamingText += text
-            self?.terminalView?.appendStreamingText(text)
-        }
-
-        session.onTurnComplete = { [weak self] in
-            self?.terminalView?.endStreaming()
-            self?.playCompletionSound()
-            self?.showCompletionBubble()
-        }
-
-        session.onError = { [weak self] text in
-            self?.terminalView?.appendError(text)
-        }
-
-        session.onToolUse = { [weak self] toolName, input in
-            guard let self = self else { return }
-            let summary = self.formatToolInput(input)
-            self.terminalView?.appendToolUse(toolName: toolName, summary: summary)
-        }
-
-        session.onToolResult = { [weak self] summary, isError in
-            self?.terminalView?.appendToolResult(summary: summary, isError: isError)
-        }
-
-        session.onProcessExit = { [weak self] in
-            self?.terminalView?.endStreaming()
-            self?.terminalView?.appendError("\(providerName) session ended.")
-        }
-    }
-
-    private func formatToolInput(_ input: [String: Any]) -> String {
-        if let cmd = input["command"] as? String { return cmd }
-        if let path = input["file_path"] as? String { return path }
-        if let pattern = input["pattern"] as? String { return pattern }
-        return input.keys.sorted().prefix(3).joined(separator: ", ")
-    }
-
-    func updatePopoverPosition() {
-        guard let popover = popoverWindow, isIdleForPopover else { return }
-        guard let screen = NSScreen.main else { return }
-
-        let charFrame = window.frame
-        let popoverSize = popover.frame.size
-        var x = charFrame.midX - popoverSize.width / 2
-        let y = charFrame.maxY - 15
-
-        let screenFrame = screen.frame
-        x = max(screenFrame.minX + 4, min(x, screenFrame.maxX - popoverSize.width - 4))
-        let clampedY = min(y, screenFrame.maxY - popoverSize.height - 4)
-
-        popover.setFrameOrigin(NSPoint(x: x, y: clampedY))
-    }
-
-    // MARK: - Thinking Bubble
-
-    private static let thinkingPhrases = [
-        "hmm...", "thinking...", "one sec...", "ok hold on",
-        "let me check", "working on it", "almost...", "bear with me",
-        "on it!", "gimme a sec", "brb", "processing...",
-        "hang tight", "just a moment", "figuring it out",
-        "crunching...", "reading...", "looking..."
+    private static let reactionPhrases = [
+        "woof!", "arf!", "*tail wag*", "*pant pant*",
+        "ruff!", "bork!", "yip!"
     ]
 
-    private static let completionPhrases = [
-        "done!", "all set!", "ready!", "here you go", "got it!",
-        "finished!", "ta-da!", "voila!"
-    ]
-
-    private var lastPhraseUpdate: CFTimeInterval = 0
     var currentPhrase = ""
-    var completionBubbleExpiry: CFTimeInterval = 0
-    var showingCompletion = false
+    var reactionBubbleExpiry: CFTimeInterval = 0
+    var showingReaction = false
 
     private static let bubbleH: CGFloat = 26
     private var phraseAnimating = false
 
-    func updateThinkingBubble() {
+    func showReactionBubble() {
+        currentPhrase = Self.reactionPhrases.randomElement() ?? "woof!"
+        showingReaction = true
+        reactionBubbleExpiry = CACurrentMediaTime() + 3.0
+        phraseAnimating = false
+        showBubble(text: currentPhrase, isReaction: true)
+    }
+
+    func updateReactionBubble() {
         let now = CACurrentMediaTime()
 
-        if showingCompletion {
-            if now >= completionBubbleExpiry {
-                showingCompletion = false
+        if showingReaction {
+            if now >= reactionBubbleExpiry {
+                showingReaction = false
                 hideBubble()
                 return
             }
-            if isIdleForPopover {
-                completionBubbleExpiry += 1.0 / 60.0
-                hideBubble()
-            } else {
-                showBubble(text: currentPhrase, isCompletion: true)
-            }
-            return
-        }
-
-        if isAgentBusy && !isIdleForPopover {
-            let oldPhrase = currentPhrase
-            updateThinkingPhrase()
-            if currentPhrase != oldPhrase && !oldPhrase.isEmpty && !phraseAnimating {
-                animatePhraseChange(to: currentPhrase, isCompletion: false)
-            } else if !phraseAnimating {
-                showBubble(text: currentPhrase, isCompletion: false)
-            }
-        } else if !showingCompletion {
-            hideBubble()
+            showBubble(text: currentPhrase, isReaction: true)
         }
     }
 
@@ -515,40 +189,15 @@ class WalkerCharacter {
         }
     }
 
-    private func animatePhraseChange(to newText: String, isCompletion: Bool) {
-        guard let win = thinkingBubbleWindow, win.isVisible,
-              let label = win.contentView?.viewWithTag(100) as? NSTextField else {
-            showBubble(text: newText, isCompletion: isCompletion)
-            return
-        }
-        phraseAnimating = true
-
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.2
-            ctx.allowsImplicitAnimation = true
-            label.animator().alphaValue = 0.0
-        }, completionHandler: { [weak self] in
-            self?.showBubble(text: newText, isCompletion: isCompletion)
-            label.alphaValue = 0.0
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.25
-                ctx.allowsImplicitAnimation = true
-                label.animator().alphaValue = 1.0
-            }, completionHandler: {
-                self?.phraseAnimating = false
-            })
-        })
-    }
-
-    func showBubble(text: String, isCompletion: Bool) {
-        let t = resolvedTheme
+    func showBubble(text: String, isReaction: Bool) {
+        let style = BubbleStyle.default
         if thinkingBubbleWindow == nil {
-            createThinkingBubble()
+            createBubbleWindow()
         }
 
         let h = Self.bubbleH
         let padding: CGFloat = 16
-        let font = t.bubbleFont
+        let font = style.font
         let textSize = (text as NSString).size(withAttributes: [.font: font])
         let bubbleW = max(ceil(textSize.width) + padding * 2, 48)
 
@@ -557,13 +206,13 @@ class WalkerCharacter {
         let y = charFrame.origin.y + charFrame.height * 0.88
         thinkingBubbleWindow?.setFrame(CGRect(x: x, y: y, width: bubbleW, height: h), display: false)
 
-        let borderColor = isCompletion ? t.bubbleCompletionBorder.cgColor : t.bubbleBorder.cgColor
-        let textColor = isCompletion ? t.bubbleCompletionText : t.bubbleText
+        let borderColor = isReaction ? style.reactionBorder.cgColor : style.border.cgColor
+        let textColor = isReaction ? style.reactionText : style.text
 
         if let container = thinkingBubbleWindow?.contentView {
             container.frame = NSRect(x: 0, y: 0, width: bubbleW, height: h)
-            container.layer?.backgroundColor = t.bubbleBg.cgColor
-            container.layer?.cornerRadius = t.bubbleCornerRadius
+            container.layer?.backgroundColor = style.bg.cgColor
+            container.layer?.cornerRadius = style.cornerRadius
             container.layer?.borderColor = borderColor
             if let label = container.viewWithTag(100) as? NSTextField {
                 label.font = font
@@ -581,31 +230,8 @@ class WalkerCharacter {
         }
     }
 
-    private func updateThinkingPhrase() {
-        let now = CACurrentMediaTime()
-        if currentPhrase.isEmpty || now - lastPhraseUpdate > Double.random(in: 3.0...5.0) {
-            var next = Self.thinkingPhrases.randomElement() ?? "..."
-            while next == currentPhrase && Self.thinkingPhrases.count > 1 {
-                next = Self.thinkingPhrases.randomElement() ?? "..."
-            }
-            currentPhrase = next
-            lastPhraseUpdate = now
-        }
-    }
-
-    func showCompletionBubble() {
-        currentPhrase = Self.completionPhrases.randomElement() ?? "done!"
-        showingCompletion = true
-        completionBubbleExpiry = CACurrentMediaTime() + 3.0
-        lastPhraseUpdate = 0
-        phraseAnimating = false
-        if !isIdleForPopover {
-            showBubble(text: currentPhrase, isCompletion: true)
-        }
-    }
-
-    private func createThinkingBubble() {
-        let t = resolvedTheme
+    private func createBubbleWindow() {
+        let style = BubbleStyle.default
         let w: CGFloat = 80
         let h = Self.bubbleH
         let win = NSWindow(
@@ -621,18 +247,18 @@ class WalkerCharacter {
 
         let container = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
         container.wantsLayer = true
-        container.layer?.backgroundColor = t.bubbleBg.cgColor
-        container.layer?.cornerRadius = t.bubbleCornerRadius
+        container.layer?.backgroundColor = style.bg.cgColor
+        container.layer?.cornerRadius = style.cornerRadius
         container.layer?.borderWidth = 1
-        container.layer?.borderColor = t.bubbleBorder.cgColor
+        container.layer?.borderColor = style.border.cgColor
 
-        let font = t.bubbleFont
+        let font = style.font
         let lineH = ceil(("Xg" as NSString).size(withAttributes: [.font: font]).height)
         let labelY = round((h - lineH) / 2) - 1
 
         let label = NSTextField(labelWithString: "")
         label.font = font
-        label.textColor = t.bubbleText
+        label.textColor = style.text
         label.alignment = .center
         label.drawsBackground = false
         label.isBordered = false
@@ -645,26 +271,26 @@ class WalkerCharacter {
         thinkingBubbleWindow = win
     }
 
-    // MARK: - Completion Sound
+    // MARK: - Reaction Sound
 
     static var soundsEnabled = true
 
-    private static let completionSounds: [(name: String, ext: String)] = [
+    private static let reactionSounds: [(name: String, ext: String)] = [
         ("ping-aa", "mp3"), ("ping-bb", "mp3"), ("ping-cc", "mp3"),
         ("ping-dd", "mp3"), ("ping-ee", "mp3"), ("ping-ff", "mp3"),
         ("ping-gg", "mp3"), ("ping-hh", "mp3"), ("ping-jj", "m4a")
     ]
     private static var lastSoundIndex: Int = -1
 
-    func playCompletionSound() {
+    func playReactionSound() {
         guard Self.soundsEnabled else { return }
         var idx: Int
         repeat {
-            idx = Int.random(in: 0..<Self.completionSounds.count)
-        } while idx == Self.lastSoundIndex && Self.completionSounds.count > 1
+            idx = Int.random(in: 0..<Self.reactionSounds.count)
+        } while idx == Self.lastSoundIndex && Self.reactionSounds.count > 1
         Self.lastSoundIndex = idx
 
-        let s = Self.completionSounds[idx]
+        let s = Self.reactionSounds[idx]
         if let url = Bundle.main.url(forResource: s.name, withExtension: s.ext, subdirectory: "Sounds"),
            let sound = NSSound(contentsOf: url, byReference: true) {
             sound.play()
@@ -700,20 +326,6 @@ class WalkerCharacter {
         // Store pixel positions so walk speed stays consistent if screen changes mid-walk
         walkStartPixel = walkStartPos * currentTravelDistance
         walkEndPixel = walkEndPos * currentTravelDistance
-
-        let minSeparation: CGFloat = 0.12
-        if let siblings = controller?.characters {
-            for sibling in siblings where sibling !== self {
-                let sibPos = sibling.positionProgress
-                if abs(walkEndPos - sibPos) < minSeparation {
-                    if goingRight {
-                        walkEndPos = max(walkStartPos, sibPos - minSeparation)
-                    } else {
-                        walkEndPos = min(walkStartPos, sibPos + minSeparation)
-                    }
-                }
-            }
-        }
 
         updateFlip()
         queuePlayer.seek(to: .zero)
@@ -774,16 +386,6 @@ class WalkerCharacter {
 
     func update(dockX: CGFloat, dockWidth: CGFloat, dockTopY: CGFloat) {
         currentTravelDistance = max(dockWidth - displayWidth, 0)
-        if isIdleForPopover {
-            let travelDistance = currentTravelDistance
-            let x = dockX + travelDistance * positionProgress + currentFlipCompensation
-            let bottomPadding = displayHeight * 0.15
-            let y = dockTopY - bottomPadding + yOffset
-            window.setFrameOrigin(NSPoint(x: x, y: y))
-            updatePopoverPosition()
-            updateThinkingBubble()
-            return
-        }
 
         let now = CACurrentMediaTime()
 
@@ -796,6 +398,7 @@ class WalkerCharacter {
                 let bottomPadding = displayHeight * 0.15
                 let y = dockTopY - bottomPadding + yOffset
                 window.setFrameOrigin(NSPoint(x: x, y: y))
+                updateReactionBubble()
                 return
             }
         }
@@ -826,6 +429,6 @@ class WalkerCharacter {
             window.setFrameOrigin(NSPoint(x: x, y: y))
         }
 
-        updateThinkingBubble()
+        updateReactionBubble()
     }
 }
